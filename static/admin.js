@@ -155,7 +155,8 @@ function libraryItems() {
 
 function libraryView() {
   return `<section class="library">
-    <header class="page-heading"><h1>Мои инструкции</h1>${button("Создать инструкцию", "new", "primary")}</header>
+    <header class="page-heading"><h1>Мои инструкции</h1><div class="controls">${button("Импорт Markdown", "import-markdown")}<input type="file" id="instruction-import" accept=".md,.markdown,text/markdown" hidden>
+    ${button("Создать инструкцию", "new", "primary")}</div></header>
     <div class="library-tools">
       <div class="controls" aria-label="Фильтр инструкций">
         ${[["all","Все"],["draft","Черновики"],["published","Опубликованные"],["trash","Корзина"]].map(([id,label]) =>
@@ -222,7 +223,7 @@ async function showHistoryStep(control) {
 function renderEditor() {
   if (state.current.grouped) {
     const rank = new Map(state.levels.map((level, i) => [level.id, i]));
-    state.current.steps.sort((a,b) => rank.get(b.level) - rank.get(a.level));
+    state.current.steps.sort((a,b) => (rank.get(b.level) ?? -1) - (rank.get(a.level) ?? -1));
   }
   app.innerHTML = '<div id="figma-editor"></div>';
   window.mountFigmaEditor(app.firstElementChild, {
@@ -249,7 +250,9 @@ function renderEditor() {
       render();
     },
     changeLevel: (id, level) => {
-      state.current.steps.find(step => step.id === id).level = level;
+      const step = state.current.steps.find(step => step.id === id);
+      step.level = level;
+      delete step.unassigned_level;
       dirty();
       render();
       requestAnimationFrame(() => app.querySelector('[aria-pressed="true"]')?.focus());
@@ -320,6 +323,8 @@ function draftProblem(draft) {
 }
 
 function publicationProblem(draft) {
+  const missing = draft.steps.findIndex(step => step.level === 0 && (step.title.trim() || step.body.trim() || step.image));
+  if (missing !== -1) return `Назначьте уровень сложности шагу ${missing + 1} перед публикацией.`;
   return draft.steps.some(step => step.title.trim() || step.body.trim() || step.image)
     ? "" : "Для публикации заполните хотя бы один шаг.";
 }
@@ -440,6 +445,27 @@ app.addEventListener("input", event => {
 
 app.addEventListener("change", event => {
   const field = event.target;
+  if (field.id === "instruction-import") {
+    const file = field.files[0];
+    field.value = "";
+    if (!file) return;
+    run(async () => {
+      if (file.size > 12 * 1024 * 1024) throw new Error("Markdown-файл должен быть не больше 12 МБ.");
+      const input = window.importInstruction(await file.text(), file.name);
+      const problem = draftProblem(input);
+      if (problem) throw new Error(problem);
+      const draft = await api("/drafts/import", "POST", input);
+      state.drafts.unshift({id:draft.id, title:draft.title, steps:draft.steps.length, published:false});
+      state.current = draft;
+      state.selected = draft.steps.find(step => step.level === 0)?.id ?? null;
+      state.releases = [];
+      state.dirty = false;
+      state.panel = "draft";
+      render();
+      notify("Инструкция импортирована в черновик.");
+    });
+    return;
+  }
   if (field.dataset.field !== "image" || !field.files.length) return;
   const files = [...field.files];
   field.value = "";
@@ -624,7 +650,22 @@ document.addEventListener("click", event => {
   run(async () => {
     const step = sourceStep(control);
     const key = state.current?.id;
-    if (action === "version-preview") {
+    if (action === "import-markdown") {
+      app.querySelector("#instruction-import").click();
+    } else if (action === "export-markdown") {
+      const steps = state.current.steps.map(step => ({
+        ...step, level: state.levels.find(level => level.id === step.level)?.name ?? step.unassigned_level ?? null
+      }));
+      const content = window.exportInstruction({...state.current, steps});
+      const url = URL.createObjectURL(new Blob([content], {type:"text/markdown;charset=utf-8"}));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = (state.current.title.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "Инструкция") + ".md";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } else if (action === "version-preview") {
       await showHistoryStep(control);
     } else if (action === "restore-version" || action === "restore-step") {
       const whole = action === "restore-version";

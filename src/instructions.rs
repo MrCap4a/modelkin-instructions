@@ -28,6 +28,8 @@ pub struct Level {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Step {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unassigned_level: Option<String>,
     id: String,
     title: String,
     body: String,
@@ -98,6 +100,7 @@ pub fn admin_routes() -> Router<App> {
         .route("/levels", post(add_level))
         .route("/levels/{id}", post(change_level).put(edit_level))
         .route("/drafts", post(create))
+        .route("/drafts/import", post(import_markdown))
         .route(
             "/drafts/{id}",
             get(get_draft).put(update).delete(delete_draft),
@@ -251,6 +254,99 @@ async fn create(State(app): State<App>) -> Api<Json<Draft>> {
     ))
 }
 
+#[derive(Deserialize)]
+struct MarkdownImport {
+    title: String,
+    grouped: bool,
+    introduction: Option<Introduction>,
+    steps: Vec<MarkdownStep>,
+}
+
+#[derive(Deserialize)]
+struct MarkdownStep {
+    title: String,
+    body: String,
+    image: Option<String>,
+    level: Option<String>,
+}
+
+async fn import_markdown(
+    State(app): State<App>,
+    Json(input): Json<MarkdownImport>,
+) -> Api<Json<Draft>> {
+    let invalid = Error(
+        StatusCode::BAD_REQUEST,
+        "В Markdown-файле превышен лимит текста, числа шагов или указано отсутствующее фото.",
+    );
+    if input.steps.len() > 250 {
+        return Err(invalid);
+    }
+    let mut db = app.db.begin().await?;
+    sqlx::query("LOCK TABLE levels IN SHARE MODE")
+        .execute(&mut *db)
+        .await?;
+    let mut levels = levels(&mut db).await?;
+    let draft: Draft = sqlx::query_as("INSERT INTO drafts DEFAULT VALUES RETURNING *")
+        .fetch_one(&mut *db)
+        .await?;
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT gen_random_uuid()::text FROM generate_series(1,$1::int)")
+            .bind(input.steps.len() as i32)
+            .fetch_all(&mut *db)
+            .await?;
+    let steps = input
+        .steps
+        .into_iter()
+        .zip(ids)
+        .map(|(step, id)| {
+            let level = step
+                .level
+                .as_ref()
+                .and_then(|name| {
+                    levels
+                        .iter()
+                        .filter(|level| level.name.eq(name))
+                        .min_by_key(|level| level.archived)
+                })
+                .map_or(0, |level| level.id);
+            Step {
+                id,
+                title: step.title,
+                body: step.body,
+                image: step.image,
+                level,
+                unassigned_level: if level == 0 { step.level } else { None },
+            }
+        })
+        .collect();
+    // Archived levels may be assigned during import, then preserved by ordinary saves.
+    for level in &mut levels {
+        level.archived = false;
+    }
+    let result = save(
+        &mut db,
+        draft.id,
+        DraftInput {
+            title: input.title,
+            steps,
+            revision: draft.revision,
+            grouped: input.grouped,
+            introduction: input.introduction,
+        },
+        &levels,
+    )
+    .await
+    .map_err(|error| {
+        if error.0 == StatusCode::BAD_REQUEST {
+            invalid
+        } else {
+            error
+        }
+    })?;
+    db.commit().await?;
+    Ok(Json(result))
+}
+
 async fn draft(db: &mut PgConnection, id: i64, lock: bool) -> Api<Draft> {
     let query = if lock {
         "SELECT * FROM drafts WHERE id=$1 AND deleted_at IS NULL FOR UPDATE"
@@ -331,7 +427,12 @@ async fn validate_steps(
             || !ids.insert(step.id.clone())
             || step.title.chars().count() > 150
             || step.body.chars().count() > 50_000
-            || (!active.contains(&step.level)
+            || step
+                .unassigned_level
+                .as_ref()
+                .is_some_and(|name| name.chars().count() > 60)
+            || (step.level != 0
+                && !active.contains(&step.level)
                 && old_levels.get(step.id.as_str()) != Some(&step.level))
         {
             return Err(Error::BAD);
@@ -343,6 +444,9 @@ async fn validate_steps(
             images.insert(image.clone());
         }
         step.title = step.title.trim().to_owned();
+        if step.level != 0 {
+            step.unassigned_level = None;
+        }
     }
     if !images.is_empty() {
         let keys: Vec<_> = images.into_iter().collect();
@@ -726,6 +830,12 @@ async fn publish(
         return Err(Error(
             StatusCode::BAD_REQUEST,
             "Для публикации заполните хотя бы один шаг.",
+        ));
+    }
+    if steps.iter().any(|step| step.level == 0) {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "Назначьте уровень сложности всем заполненным шагам перед публикацией.",
         ));
     }
     let snapshot = Snapshot {

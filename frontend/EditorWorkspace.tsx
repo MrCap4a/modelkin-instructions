@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
+import { exportInstruction, importInstruction } from './instructionMarkdown'
 import { MarkdownEditor } from './MarkdownEditor'
 
 type Level = {
@@ -18,6 +19,7 @@ type Step = {
   title: string
   body: string
   level: number
+  unassigned_level?: string
   image: string | null
   rendered?: string
 }
@@ -161,7 +163,7 @@ export function EditorWorkspace({levels, draft, selected, dirty, published, publ
             {steps.map((item, index) => (
               <Fragment key={item.id}>
               {grouped && steps[index - 1]?.level !== item.level && (
-                <h3 className="px-2 pt-3 text-sm font-bold">{levels.find(level => level.id === item.level)?.name}</h3>
+                <h3 className="px-2 pt-3 text-sm font-bold">{levels.find(level => level.id === item.level)?.name ?? 'Не назначен'}</h3>
               )}
               <button data-step={item.id} data-action="select-step" aria-current={selectedStep === index ? "step" : undefined} className={`group flex w-full items-start gap-2 rounded-xl border p-3 text-left transition ${selectedStep === index ? 'border-[#f05a39]/40 bg-white shadow-[0_4px_14px_rgba(56,47,32,.08)]' : 'border-transparent hover:bg-white/70'}`}>
                 <span className="handle" draggable aria-label="Перетащить шаг"><Icon name="grip" className="mt-0.5 h-5 w-5 shrink-0 text-black/25" /></span>
@@ -169,7 +171,7 @@ export function EditorWorkspace({levels, draft, selected, dirty, published, publ
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-semibold">{item.title}</span>
                   <span className="mt-1 flex items-center gap-1.5 text-[10px] font-medium text-black/65">
-                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: levels.find(level => level.id === item.level)?.color }} /> {levels.find(level => level.id === item.level)?.name}
+                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: levels.find(level => level.id === item.level)?.color }} /> {levels.find(level => level.id === item.level)?.name ?? 'Не назначен'}
                   </span>
                 </span>
               </button>
@@ -233,6 +235,7 @@ export function EditorWorkspace({levels, draft, selected, dirty, published, publ
               <div className="mt-6">
                 <label className="mb-2 block text-xs font-bold text-black/55">Минимальный уровень</label>
                 <div className="flex flex-wrap gap-2">
+                  {step.level === 0 && <p className="w-full text-sm text-red-800">Не назначен{step.unassigned_level && ` · В файле: «${step.unassigned_level}»`}</p>}
                   {levels.filter(level => !level.archived || level.id === step.level).map(level => (
                     <button key={level.id} disabled={level.archived} aria-pressed={step.level === level.id} onClick={() => changeLevel(step.id,level.id)} className={`flex items-center gap-2 rounded-full border px-3 py-2 text-xs font-semibold ${step.level === level.id ? 'ring-2 ring-current ring-offset-2 shadow-sm' : 'border-transparent'}`} style={{ color: level.ink, backgroundColor: level.color }}>
                       <span className="h-2.5 w-2.5 rounded-full bg-current" />{level.name}{step.level === level.id && <Icon name="save" className="h-3.5 w-3.5" />}
@@ -267,6 +270,7 @@ export function EditorWorkspace({levels, draft, selected, dirty, published, publ
           <button data-action="levels" className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-black/20 py-3 text-xs font-semibold text-black/50">
             <Icon name="plus" className="h-4 w-4" /> Добавить уровень
           </button>
+          <button type="button" className="quiet mt-5 w-full" data-action="export-markdown">Скачать Markdown</button>
           <div className="mt-7 rounded-xl bg-[#e9eee8] p-4">
             <p className="text-xs font-bold text-[#203b36]">Постоянная ссылка</p>
             {publicPath ? <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -321,6 +325,8 @@ export function EditorWorkspace({levels, draft, selected, dirty, published, publ
 
 let mounted: ReturnType<typeof createRoot> | undefined
 Object.assign(window, {
+  exportInstruction,
+  importInstruction,
   mountFigmaEditor(container: HTMLElement, props: WorkspaceProps) {
     mounted = createRoot(container)
     flushSync(() => mounted?.render(<EditorWorkspace {...props} />))

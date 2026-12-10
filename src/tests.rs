@@ -351,6 +351,43 @@ async fn import_and_publish() {
         )
         .await;
     draft["steps"].as_array_mut().unwrap().pop();
+    let imported = editor
+        .json(
+            Method::POST,
+            "/api/drafts/import",
+            Some(json!({
+                "title":"Markdown import","grouped":false,"steps":[
+                    {"title":"First","body":"**Markdown**","level":"Легко"},
+                    {"title":"Archived","body":"","level":"Средне"},
+                    {"title":"Unknown","body":"","level":"Неизвестный"},
+                    {"title":"Unmarked","body":""}
+                ]
+            })),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(imported["steps"][0]["level"], 1);
+    assert_eq!(imported["steps"][1]["level"], 2);
+    assert_eq!(imported["steps"][2]["level"], 0);
+    assert_eq!(imported["steps"][2]["unassigned_level"], "Неизвестный");
+    assert_eq!(imported["steps"][3]["level"], 0);
+    let imported_id = imported["id"].as_i64().unwrap();
+    let saved = editor
+        .json(
+            Method::PUT,
+            &format!("/api/drafts/{imported_id}"),
+            Some(imported),
+            StatusCode::OK,
+        )
+        .await;
+    editor
+        .json(
+            Method::POST,
+            &format!("/api/drafts/{imported_id}/releases"),
+            Some(saved),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
     let mut empty = step(9, "  ", 1);
     empty["body"] = json!("  ");
     draft["steps"].as_array_mut().unwrap().push(empty);
