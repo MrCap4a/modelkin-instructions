@@ -155,7 +155,7 @@ function libraryItems() {
 
 function libraryView() {
   return `<section class="library">
-    <header class="page-heading"><h1>Мои инструкции</h1><div class="controls">${button("Импорт Markdown", "import-markdown")}<input type="file" id="instruction-import" accept=".md,.markdown,text/markdown" hidden>
+    <header class="page-heading"><h1>Мои инструкции</h1><div class="controls">${button("Импорт .md или ZIP", "import-markdown")}<input type="file" id="instruction-import" accept=".md,.markdown,.zip,text/markdown,application/zip" hidden>
     ${button("Создать инструкцию", "new", "primary")}</div></header>
     <div class="library-tools">
       <div class="controls" aria-label="Фильтр инструкций">
@@ -240,9 +240,7 @@ function renderEditor() {
       { steps: state.current.steps, grouped: state.current.grouped, level })).steps,
     changeIntroduction: intro => { state.current.introduction = intro; dirty(); },
     uploadIntro: (file, done) => run(async () => {
-      const data = new FormData();
-      data.append("image", file);
-      done((await api("/images", "POST", data)).id);
+      done(await uploadImage(file));
     }),
     changeOrder: grouped => {
       state.current.grouped = grouped;
@@ -450,8 +448,12 @@ app.addEventListener("change", event => {
     field.value = "";
     if (!file) return;
     run(async () => {
-      if (file.size > 12 * 1024 * 1024) throw new Error("Markdown-файл должен быть не больше 12 МБ.");
-      const input = window.importInstruction(await file.text(), file.name);
+      const zipped = /\.zip$/i.test(file.name);
+      if (!zipped && file.size > 12 * 1024 * 1024) throw new Error("Markdown-файл должен быть не больше 12 МБ.");
+      if (zipped) notify("Импортируем инструкцию и фотографии…");
+      const input = zipped
+        ? await window.importInstructionArchive(file, uploadImage, draftProblem)
+        : window.importInstruction(await file.text(), file.name);
       const problem = draftProblem(input);
       if (problem) throw new Error(problem);
       const draft = await api("/drafts/import", "POST", input);
@@ -472,12 +474,16 @@ app.addEventListener("change", event => {
   uploadStepImages(stepEditor(field), files);
 });
 
+async function uploadImage(file) {
+  const data = new FormData();
+  data.append("image", file);
+  return (await api("/images", "POST", data)).id;
+}
+
 function uploadStepImages(editor, files) {
   run(async () => {
     for (const file of files) {
-      const data = new FormData();
-      data.append("image", file);
-      const id = (await api("/images", "POST", data)).id;
+      const id = await uploadImage(file);
       if (!insertBlock(editor, `![Описание изображения](/image/${id})`)) break;
     }
     requestAnimationFrame(() => editor.focus());
@@ -652,19 +658,25 @@ document.addEventListener("click", event => {
     const key = state.current?.id;
     if (action === "import-markdown") {
       app.querySelector("#instruction-import").click();
-    } else if (action === "export-markdown") {
+    } else if (action === "export-markdown" || action === "export-archive") {
+      const zipped = action === "export-archive";
       const steps = state.current.steps.map(step => ({
         ...step, level: state.levels.find(level => level.id === step.level)?.name ?? step.unassigned_level ?? null
       }));
-      const content = window.exportInstruction({...state.current, steps});
-      const url = URL.createObjectURL(new Blob([content], {type:"text/markdown;charset=utf-8"}));
+      const instruction = {...state.current, steps};
+      if (zipped) notify("Собираем архив с фотографиями…");
+      const file = zipped
+        ? await window.exportInstructionArchive(instruction)
+        : new Blob([window.exportInstruction(instruction)], {type:"text/markdown;charset=utf-8"});
+      const url = URL.createObjectURL(file);
       const link = document.createElement("a");
       link.href = url;
-      link.download = (state.current.title.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "Инструкция") + ".md";
+      link.download = (state.current.title.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "Инструкция") + (zipped ? ".zip" : ".md");
       document.body.append(link);
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (zipped) notify("Архив с фотографиями готов.");
     } else if (action === "version-preview") {
       await showHistoryStep(control);
     } else if (action === "restore-version" || action === "restore-step") {

@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
+import { exportInstructionArchive, importInstructionArchive } from './instructionArchive'
 import { exportInstruction, importInstruction } from './instructionMarkdown'
 import { MarkdownEditor } from './MarkdownEditor'
 
@@ -270,7 +271,10 @@ export function EditorWorkspace({levels, draft, selected, dirty, published, publ
           <button data-action="levels" className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-black/20 py-3 text-xs font-semibold text-black/50">
             <Icon name="plus" className="h-4 w-4" /> Добавить уровень
           </button>
-          <button type="button" className="quiet mt-5 w-full" data-action="export-markdown">Скачать Markdown</button>
+          <div className="mt-5 grid gap-2">
+            <button type="button" className="quiet w-full" data-action="export-archive">Скачать с фотографиями (ZIP)</button>
+            <button type="button" className="quiet w-full" data-action="export-markdown">Скачать Markdown (.md)</button>
+          </div>
           <div className="mt-7 rounded-xl bg-[#e9eee8] p-4">
             <p className="text-xs font-bold text-[#203b36]">Постоянная ссылка</p>
             {publicPath ? <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -326,6 +330,8 @@ export function EditorWorkspace({levels, draft, selected, dirty, published, publ
 let mounted: ReturnType<typeof createRoot> | undefined
 Object.assign(window, {
   exportInstruction,
+  exportInstructionArchive,
+  importInstructionArchive,
   importInstruction,
   mountFigmaEditor(container: HTMLElement, props: WorkspaceProps) {
     mounted = createRoot(container)

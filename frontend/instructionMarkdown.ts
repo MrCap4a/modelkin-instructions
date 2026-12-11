@@ -2,7 +2,7 @@ import MarkdownIt from 'markdown-it'
 
 type Introduction = { text: string; image: string | null }
 type MarkdownStep = { title: string; body: string; level: string | null; image: string | null }
-type Instruction = { title: string; grouped: boolean; introduction?: Introduction; steps: MarkdownStep[] }
+export type Instruction = { title: string; grouped: boolean; introduction?: Introduction; steps: MarkdownStep[] }
 
 const markdown = new MarkdownIt()
 const header = '<!-- modelkin-md:v1 '
