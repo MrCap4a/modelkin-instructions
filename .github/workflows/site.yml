@@ -2,7 +2,7 @@ name: Instructions
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'deploy/shop-integration-candidate']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -91,10 +91,10 @@ jobs:
             test -s "$RUNNER_TEMP/$asset"
           done
       - name: Package the verified image
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/deploy/shop-integration-candidate') && github.event_name != 'pull_request'
         run: docker save "modelkin-instruction:$GITHUB_SHA" | gzip -1 > "$RUNNER_TEMP/image.tar.gz"
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/deploy/shop-integration-candidate') && github.event_name != 'pull_request'
         with:
           name: production-image
           path: ${{ runner.temp }}/image.tar.gz
@@ -104,10 +104,10 @@ jobs:
 
   publish:
     needs: image
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/deploy/shop-integration-candidate') && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     concurrency:
-      group: modelkin-publish-main
+      group: modelkin-publish-${{ github.ref }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -131,7 +131,7 @@ jobs:
           docker tag "modelkin-instruction:$GITHUB_SHA" "$image:$GITHUB_SHA"
           docker push "$image:$GITHUB_SHA"
           head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          if [[ "$head" == "$GITHUB_SHA" ]]; then
+          if [[ "$GITHUB_REF" == "refs/heads/main" && "$head" == "$GITHUB_SHA" ]]; then
             docker tag "$image:$GITHUB_SHA" "$image:main"
             docker push "$image:main"
           fi
