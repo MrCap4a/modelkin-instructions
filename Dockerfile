@@ -16,6 +16,8 @@ COPY --from=editor /app/static/figma-editor.js /app/static/figma-editor.css ./st
 COPY templates ./templates
 ARG REVISION=dev
 ENV MODELKIN_REVISION=${REVISION}
+ARG CARGO_BUILD_JOBS=1
+ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} CARGO_PROFILE_RELEASE_STRIP=symbols
 RUN cargo build --release --locked
 
 FROM debian:bookworm-slim
