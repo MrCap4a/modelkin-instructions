@@ -60,6 +60,28 @@ pub async fn csrf(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
+pub async fn has_session(app: &App, headers: &HeaderMap) -> Api<bool> {
+    let Some(token) = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|h| h.to_str().ok())
+        .flat_map(|h| h.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find_map(|(key, value)| (key == COOKIE).then_some(value))
+        .filter(|value| value.len() == 43)
+    else {
+        return Ok(false);
+    };
+    Ok(
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE token=$1 AND expires>now())",
+        )
+        .bind(digest(token))
+        .fetch_one(&app.db)
+        .await?,
+    )
+}
+
 pub async fn require_session(
     State(app): State<App>,
     mut request: Request,

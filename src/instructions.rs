@@ -1,8 +1,9 @@
+pub mod sync;
 use crate::{Api, App, Error, auth, missing_page, page};
 use axum::{
     Json, Router,
     extract::{Multipart, Path, Query, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -46,6 +47,7 @@ struct Introduction {
 #[derive(FromRow, Serialize)]
 struct Draft {
     introduction: DbJson<Introduction>,
+    private_publication: bool,
     grouped: bool,
     id: i64,
     title: String,
@@ -108,6 +110,7 @@ pub fn admin_routes() -> Router<App> {
         .route("/trash/{id}/restore", post(restore_trash))
         .route("/trash/{id}/purge", post(auth::purge_draft))
         .route("/drafts/{id}/preview", post(preview))
+        .route("/drafts/{id}/visibility", post(visibility))
         .route("/drafts/{id}/releases", get(releases).post(publish))
         .route("/drafts/{id}/history/{release}", post(restore_release))
         .route(
@@ -689,15 +692,15 @@ async fn release_list(db: &mut PgConnection, draft: Draft) -> Api<Json<Value>> {
                 .iter()
                 .filter(|level| !level.archived)
                 .filter_map(|level| {
-                    let token = tokens.get(&level.id)?;
+                    let path=if draft.private_publication {None}else{Some(format!("/read/{}",tokens.get(&level.id)?))};
                     Some(json!({
-                        "name":level.name, "color":level.color, "path":format!("/read/{token}"),
+                        "name":level.name, "color":level.color, "path":path,
                         "steps":visible(&snapshot.steps,&snapshot.levels,level).len(),
                         "archive":format!("/api/archive/{id}/{}/1",level.id)
                     }))
                 })
                 .collect::<Vec<_>>();
-            json!({"id":id,"number":i+1,"links":links,"path":public_path,"version_path":format!("/version/{key}"),
+            json!({"id":id,"number":i+1,"links":links,"path":public_path,"version_path":if draft.private_publication {None}else{Some(format!("/version/{key}"))},
                 "steps":snapshot.steps.iter().map(|step| json!({"id":step.id,"title":step.title})).collect::<Vec<_>>()})
         })
         .collect::<Vec<_>>();
@@ -809,6 +812,39 @@ async fn releases(State(app): State<App>, Path(id): Path<i64>) -> Api<Json<Value
     Ok(output)
 }
 
+#[derive(Deserialize)]
+struct Visibility {
+    private_publication: bool,
+}
+async fn visibility(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    Json(input): Json<Visibility>,
+) -> Api<Json<Value>> {
+    let mut tx = app.db.begin().await?;
+    let current = draft(&mut tx, id, true).await?;
+    let published: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM releases WHERE draft_id=$1)")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if published && current.private_publication != input.private_publication {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Видимость нельзя менять после первой публикации.",
+        ));
+    }
+    sqlx::query("UPDATE drafts SET private_publication=$1 WHERE id=$2")
+        .bind(input.private_publication)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"private_publication":input.private_publication}),
+    ))
+}
+
 async fn publish(
     State(app): State<App>,
     Path(id): Path<i64>,
@@ -852,6 +888,11 @@ async fn publish(
             .fetch_one(&mut *db)
             .await?;
     for level in snapshot.levels.iter().filter(|level| !level.archived) {
+        if current.private_publication {
+            sqlx::query("INSERT INTO sync_outbox(external_instruction_id,version) VALUES($1,$2) ON CONFLICT DO NOTHING")
+                .bind(format!("{id}:{}",level.id)).bind(release).execute(&mut *db).await?;
+            continue;
+        }
         sqlx::query("INSERT INTO links (token,release_id,level_id)
              SELECT $1,$2,$3 WHERE NOT EXISTS (
                  SELECT 1 FROM links l JOIN releases r ON r.id=l.release_id WHERE r.draft_id=$4 AND l.level_id=$3
@@ -954,7 +995,18 @@ async fn upload(State(app): State<App>, mut form: Multipart) -> Api<Json<Value>>
     Err(Error::BAD)
 }
 
-pub async fn image(State(app): State<App>, Path(key): Path<String>) -> Api<Response> {
+pub async fn image(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Api<Response> {
+    if !auth::has_session(&app, &headers).await? {
+        let public:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM releases r JOIN drafts d ON d.id=r.draft_id WHERE d.deleted_at IS NULL AND NOT d.private_publication AND (r.snapshot->'introduction'->>'image'=$1 OR strpos(COALESCE(r.snapshot->'introduction'->>'text',''),'/image/'||$1)>0 OR EXISTS(SELECT 1 FROM jsonb_array_elements(r.snapshot->'steps') s WHERE s->>'image'=$1 OR strpos(COALESCE(s->>'body',''),'/image/'||$1)>0)))")
+            .bind(&key).fetch_one(&app.db).await?;
+        if !public {
+            return Ok(missing_page());
+        }
+    }
     let content: Option<Vec<u8>> = sqlx::query_scalar("SELECT content FROM images WHERE id=$1")
         .bind(key)
         .fetch_optional(&app.db)
@@ -976,7 +1028,7 @@ pub async fn version(
     Query(options): Query<ReaderOptions>,
 ) -> Api<Response> {
     let snapshot: Option<DbJson<Snapshot>> =
-        sqlx::query_scalar("SELECT snapshot FROM releases JOIN drafts ON drafts.id=releases.draft_id WHERE share_key=$1 AND drafts.deleted_at IS NULL")
+        sqlx::query_scalar("SELECT snapshot FROM releases JOIN drafts ON drafts.id=releases.draft_id WHERE share_key=$1 AND drafts.deleted_at IS NULL AND NOT drafts.private_publication")
             .bind(&key)
             .fetch_optional(&app.db)
             .await?;
@@ -1035,7 +1087,7 @@ async fn read(
     }
     let found: Option<(DbJson<Snapshot>, i64)> = sqlx::query_as(
         "SELECT latest.snapshot,l.level_id FROM links l
-         JOIN releases original ON original.id=l.release_id JOIN drafts d ON d.id=original.draft_id AND d.deleted_at IS NULL
+         JOIN releases original ON original.id=l.release_id JOIN drafts d ON d.id=original.draft_id AND d.deleted_at IS NULL AND NOT d.private_publication
          CROSS JOIN LATERAL (SELECT snapshot FROM releases WHERE draft_id=original.draft_id
              ORDER BY id DESC LIMIT 1) latest WHERE l.token=$1",
     )

@@ -156,6 +156,7 @@ async fn import_and_publish() {
         db: db.clone(),
         secure_cookie: true,
         trust_proxy: false,
+        sync_read_key: None,
     });
     let reader = Browser {
         router: app.clone(),
@@ -315,7 +316,14 @@ async fn import_and_publish() {
         serde_json::from_slice(&to_bytes(upload.into_body(), 2048).await.unwrap()).unwrap();
     draft["introduction"] = json!({"text":"Welcome <model>","image":uploaded["id"]});
     let image_path = format!("/image/{}", uploaded["id"].as_str().unwrap());
-    let image = reader.request(Method::GET, &image_path, None).await;
+    let image = editor.request(Method::GET, &image_path, None).await;
+    assert_eq!(
+        reader
+            .request(Method::GET, &image_path, None)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(image.headers()[header::CONTENT_TYPE], "image/webp");
     draft["steps"][1]["body"] = json!(format!(
         "Before image\n\n![Inline image]({image_path})\n\nAfter image\n\n| Part | Qty |\n| --- | --- |\n| Bolt | 2 |"
@@ -443,6 +451,9 @@ async fn import_and_publish() {
     );
     assert!(!new_page.contains("Common step"));
     assert!(new_page.contains("Welcome &lt;model&gt;") && new_page.contains(&image_path));
+    let public_image = reader.request(Method::GET, &image_path, None).await;
+    assert_eq!(public_image.status(), StatusCode::OK);
+    assert_eq!(public_image.headers()[header::CONTENT_TYPE], "image/webp");
     let new_easy = published["releases"][0]["links"][1]["path"]
         .as_str()
         .unwrap();

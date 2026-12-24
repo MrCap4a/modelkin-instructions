@@ -173,6 +173,9 @@ function publicationView() {
   return `<section class="publication-screen">
     ${button("В редактор", "editor", "back-link")}
     <h1>Публикация и версии</h1>
+    <p><strong>Видимость:</strong> ${state.current.private_publication ? "Закрытая (для магазина)" : "Публичная"}</p>
+    ${!latest ? button(state.current.private_publication ? "Сделать публичной" : "Сделать закрытой для магазина", "visibility", "quiet") : ""}
+    ${state.current.private_publication ? '<p class="muted">ID для привязок магазина: '+state.levels.filter(l=>!l.archived).map(l=>escapeHtml(l.name)+": "+state.current.id+":"+l.id).join("; ")+". Обновления передаются автоматически; публичная ссылка не создаётся.</p>" : ""}
     <div class="publish-banner">
       <div><h2>Версия ${(latest?.number || 0) + 1}</h2><p class="muted">${latest ?
         `Сейчас читатели видят версию ${latest.number}. После публикации ссылка откроет новую версию.` :
@@ -183,16 +186,16 @@ function publicationView() {
       </div>
     </div>
     <div class="publication-grid">
-      <section class="card"><h2>Ссылка для читателей</h2><p class="muted">Читатель выбирает сложность без входа</p>
-      ${latest?.path ? `<div class="controls"><button class="quiet" data-copy="${latest.path}">Копировать ссылку</button><a class="button quiet" target="_blank" rel="noopener" href="${latest.path}">Открыть инструкцию</a></div>` : '<p class="muted">Ссылка появится после первой публикации.</p>'}
+      <section class="card"><h2>Ссылка для читателей</h2><p class="muted">${state.current.private_publication ? "Читателю доступна инструкция только в магазине после покупки." : "Читатель выбирает сложность без входа"}</p>
+      ${latest?.path ? `<div class="controls"><button class="quiet" data-copy="${latest.path}">Копировать ссылку</button><a class="button quiet" target="_blank" rel="noopener" href="${latest.path}">Открыть инструкцию</a></div>` : (state.current.private_publication ? '<p class="muted">Публичная ссылка не создаётся.</p>' : '<p class="muted">Ссылка появится после первой публикации.</p>')}
       </section>
-      <aside class="publication-note"><h2>Одна ссылка.<br>Новая версия.</h2><p>При обновлении инструкции ссылка остаётся прежней. Старые версии доступны в истории публикаций.</p></aside>
+      <aside class="publication-note">${state.current.private_publication ? "<h2>Закрытая версия</h2><p>Покупатели получают актуальную инструкцию через магазин. Старые версии доступны только администратору в истории.</p>" : "<h2>Одна ссылка.<br>Новая версия.</h2><p>При обновлении инструкции ссылка остаётся прежней. Старые версии доступны в истории публикаций.</p>"}</aside>
     </div>
     <section class="card history"><h2>История публикаций</h2>
       ${state.releases.map((release,index) => `<div class="link-row" data-release="${release.id}">
         <div><strong>Версия ${release.number}</strong> <span class="muted">${index ? "В архиве" : "Текущая публикация"}</span></div>
         <div class="controls"><button class="quiet" data-action="version-preview" data-index="0">Предпросмотр версии</button>
-          <button class="quiet" data-copy="${release.version_path}">Копировать ссылку на версию</button></div>
+          ${release.version_path ? `<button class="quiet" data-copy="${release.version_path}">Копировать ссылку на версию</button>` : ""}</div>
       </div>`).join("") || '<p class="muted">Версий пока нет.</p>'}
     </section>
   </section>`;
@@ -597,8 +600,8 @@ function confirmPublication() {
     return;
   }
   const panel = dialog("Опубликовать инструкцию?", `<div class="stack">
-    <p>Черновик сохранится, а читателям станет доступна новая версия. После публикации вы получите ссылку на инструкцию.</p>
-    <div><button class="primary" id="confirm-publish">Опубликовать и получить ссылку</button></div>
+    <p>${state.current.private_publication ? "Закрытая версия будет передана магазину автоматически." : "Черновик сохранится, а читателям станет доступна новая версия. После публикации вы получите ссылку на инструкцию."}</p>
+    <div><button class="primary" id="confirm-publish">${state.current.private_publication ? "Опубликовать для магазина" : "Опубликовать и получить ссылку"}</button></div>
   </div>`);
   panel.querySelector("#confirm-publish").addEventListener("click", () => {
     panel.close();
@@ -606,7 +609,7 @@ function confirmPublication() {
       const result = await api(`/drafts/${state.current.id}/releases`, "POST", state.current);
       state.releases = result.releases;
       applySavedDraft(result.draft);
-      notify("Версия опубликована. Ссылка готова.");
+      notify(state.current.private_publication ? "Закрытая версия опубликована. Синхронизация запланирована." : "Версия опубликована. Ссылка готова.");
     });
   });
 }
@@ -790,6 +793,10 @@ document.addEventListener("click", event => {
       render();
     } else if (action === "preview" || action === "preview-step") {
       await showPreview(action === "preview-step" ? Number(app.querySelector("#preview-level").value) : undefined);
+    } else if (action === "visibility") {
+      const result = await api(`/drafts/${state.current.id}/visibility`, "POST", {private_publication: !state.current.private_publication});
+      state.current.private_publication = result.private_publication;
+      render();
     } else if (action === "publish-review") {
       confirmPublication();
     } else if (action === "save") {

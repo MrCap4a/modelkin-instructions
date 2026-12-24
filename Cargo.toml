@@ -18,6 +18,7 @@ scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls","json"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "sqlite", "json", "migrate", "macros"] }
 subtle = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
@@ -26,3 +27,8 @@ tracing-subscriber = "0.3"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+
+[profile.dev.package.modelkin-instruction]
+debug=0
+[profile.test.package.modelkin-instruction]
+debug=0

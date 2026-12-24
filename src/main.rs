@@ -24,6 +24,7 @@ struct App {
     db: PgPool,
     secure_cookie: bool,
     trust_proxy: bool,
+    sync_read_key: Option<String>,
 }
 
 struct Error(StatusCode, &'static str);
@@ -75,7 +76,10 @@ fn missing_page() -> Response {
 async fn headers(request: Request, next: Next) -> Response {
     let private = request.uri().path().starts_with("/api/")
         || request.uri().path().starts_with("/read/")
-        || request.uri().path().starts_with("/guide/");
+        || request.uri().path().starts_with("/guide/")
+        || request.uri().path().starts_with("/image/")
+        || request.uri().path().starts_with("/version/")
+        || request.uri().path().starts_with("/internal/");
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers.insert(
@@ -139,6 +143,7 @@ fn router(app: App) -> Router {
     Router::new()
         .route("/", get(|| async { page(context! {}) }))
         .route("/healthz", get(health))
+        .nest("/internal/v1", instructions::sync::routes())
         .route("/static/fonts/{name}", get(font))
         .route(
             "/static/style.css",
@@ -227,7 +232,28 @@ async fn main() -> Result<()> {
             let address = env::var("MODELKIN_BIND").unwrap_or_else(|_| "127.0.0.1:8000".into());
             let listener = TcpListener::bind(&address).await?;
             tokio::spawn(instructions::clean_trash(db.clone()));
+            let sync_read_key = env::var("EDITOR_READ_KEY").ok().filter(|v| v.len() >= 32);
+            if let (Ok(base), Ok(key)) = (env::var("SHOP_BASE_URL"), env::var("EDITOR_WRITE_KEY")) {
+                if key.len() < 32
+                    || sync_read_key.is_none()
+                    || sync_read_key.as_deref() == Some(key.as_str())
+                {
+                    anyhow::bail!("distinct integration keys required");
+                }
+                let url = reqwest::Url::parse(&base)?;
+                if !matches!(url.scheme(), "http" | "https")
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                    || url.path() != "/"
+                {
+                    anyhow::bail!("invalid internal shop URL");
+                }
+                tokio::spawn(instructions::sync::worker(db.clone(), base, key));
+            }
             let app = App {
+                sync_read_key,
                 db,
                 secure_cookie: env::var("MODELKIN_HTTPS").as_deref() == Ok("1"),
                 trust_proxy: env::var("MODELKIN_TRUST_PROXY").as_deref() == Ok("1"),
